@@ -82,7 +82,7 @@ word ** transpose_resub_data( uint32_t * problems, int M, int N, int D ) {
 int solve_resub_overlap_t(int i, int j, int k, int l, word **tabs, int size) 
 {
     uint32_t res = ((1U << i) | (1U << j) | (1U << k) | (1U << l)); // assum resub is possible with the given mask
-    uint64_t qs[32] = {0};
+    word qs[32] = {0};
     int n_divs = 30;
     for (int h = 0; h * word_width < size; h++) {
         word t_i = tabs[i][h];
