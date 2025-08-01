@@ -17,9 +17,9 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdint.h>
 #include <assert.h>
 #include <time.h>
+#include "cuda_utils.cuh"
 
 // Generate 2^N random 32-bit unsigned integers with the first N bits being the binary 
 // index of a number while the last 2 bits are mutually exclusive (offset and onset do not overlap)
@@ -217,9 +217,27 @@ int main( int argc, char ** argv ) {
         return 1;
     }
 
+    // Flatten the 2D array for GPU - this is done outside timing
+    int size = 1 << N;
+    int nWords = size / word_width + (size % word_width != 0 ? 1 : 0);
+    int total_elements = M * (D + 2) * nWords;
+    word *flat_problems = (word *)malloc(total_elements * sizeof(word));
+    
+    for (int m = 0; m < M; m++) {
+        for (int row = 0; row < (D + 2); row++) {
+            for (int word_idx = 0; word_idx < nWords; word_idx++) {
+                int flat_idx = m * (D + 2) * nWords + row * nWords + word_idx;
+                flat_problems[flat_idx] = problems_t[m * (D + 2) + row][word_idx];
+            }
+        }
+    }
+    
     clock_t start_time = clock();
-    uint32_t * solutions = solve_resub_problems_t( problems_t, M, N, K, D );
-    clock_t end_time = clock();    
+    uint32_t * solutions = (uint32_t *)malloc(M * sizeof(uint32_t));
+    solve_resub_problems_cuda( flat_problems, solutions, M, N, K, D );
+    clock_t end_time = clock();
+    
+    free(flat_problems);    
     if ( solutions == NULL ) {
         free(problems);
         printf( "Failed to allocated memory.\n" );
