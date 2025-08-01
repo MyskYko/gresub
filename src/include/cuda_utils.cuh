@@ -17,7 +17,6 @@
 
 #define word uint32_t
 
-void vectorAdd(const float* a, const float* b, float* c, int n);
 void solve_resub_problems_cuda(word *flat_problems, uint32_t *solutions, int M, int N, int K, int D);
 
 #endif // CUDA_UTILS_CUH
