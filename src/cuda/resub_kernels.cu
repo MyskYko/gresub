@@ -2,6 +2,7 @@
 #include <stdlib.h>
 
 #define word_width 32
+#define THREADS_PER_PROBLEM 32  // Number of threads working on each problem
 
 // CUDA kernel version of solve_resub_overlap_t using flattened array
 __device__ int solve_resub_overlap_cuda(int i, int j, int k, int l, word *flat_problem, int size, int nWords, int problem_offset) 
@@ -60,30 +61,49 @@ __device__ int solve_resub_overlap_cuda(int i, int j, int k, int l, word *flat_p
     return res;
 }
 
-// CUDA kernel version of solve_resub_one_t using flattened array
-__device__ uint32_t solve_resub_one_cuda(int K, word *flat_problems, int size, int nWords, int problem_offset) {
-    uint32_t res = 0, temp;
-    
-    for (int i = 0; i < 30; i++) 
-        for (int j = i + 1; j < 30; j++) 
-            for (int k = j + 1; k < 30; k++) 
-                for (int l = k + 1; l < 30; l++) {
-                    temp = solve_resub_overlap_cuda(i, j, k, l, flat_problems, size, nWords, problem_offset);
-                    res = res ? res : temp; // Same logic as CPU version
-                }
-    return res;
-}
-
-// CUDA kernel: one thread per problem using flattened array
+// CUDA kernel: Thread I handles i=I%THREADS_PER_PROBLEM for problem I/THREADS_PER_PROBLEM
+// Multiple threads collaboratively solve each problem
 __global__ void solve_resub_problems_kernel(word *flat_problems, uint32_t *solutions, int M, int N, int K, int D) {
-    int problem_id = blockIdx.x * blockDim.x + threadIdx.x;
+    int global_tid = blockIdx.x * blockDim.x + threadIdx.x;
+    int problem_id = global_tid / THREADS_PER_PROBLEM;
+    int thread_in_problem = global_tid % THREADS_PER_PROBLEM;
     
-    if (problem_id < M) {
-        int size = 1 << N;
-        int nWords = size / word_width + (size % word_width != 0 ? 1 : 0);
-        int problem_offset = problem_id * (D + 2) * nWords;
-        
-        solutions[problem_id] = solve_resub_one_cuda(K, flat_problems, size, nWords, problem_offset);
+    if (problem_id >= M) return;
+    
+    int size = 1 << N;
+    int nWords = size / word_width + (size % word_width != 0 ? 1 : 0);
+    int problem_offset = problem_id * (D + 2) * nWords;
+    
+    uint32_t local_res = 0;
+    
+    // Each thread handles multiple values of i using stride pattern
+    for (int i = thread_in_problem; i < 30; i += THREADS_PER_PROBLEM) {
+        for (int j = i + 1; j < 30; j++) {
+            for (int k = j + 1; k < 30; k++) {
+                for (int l = k + 1; l < 30; l++) {
+                    uint32_t temp = solve_resub_overlap_cuda(i, j, k, l, flat_problems, size, nWords, problem_offset);
+                    local_res = local_res ? local_res : temp;
+                }
+            }
+        }
+    }
+    
+    // Reduction within threads working on same problem
+    __shared__ uint32_t shared_results[256]; // Assuming blockDim.x <= 256
+    int shared_idx = threadIdx.x;
+    shared_results[shared_idx] = local_res;
+    __syncthreads();
+    
+    // First thread of each problem group performs reduction
+    if (thread_in_problem == 0) {
+        uint32_t final_res = 0;
+        for (int t = 0; t < THREADS_PER_PROBLEM && (problem_id * THREADS_PER_PROBLEM + t) < global_tid + THREADS_PER_PROBLEM; t++) {
+            int idx = (threadIdx.x / THREADS_PER_PROBLEM) * THREADS_PER_PROBLEM + t;
+            if (idx < blockDim.x) {
+                final_res = final_res ? final_res : shared_results[idx];
+            }
+        }
+        solutions[problem_id] = final_res;
     }
 }
 
@@ -103,9 +123,10 @@ void solve_resub_problems_cuda(word *flat_problems, uint32_t *solutions, int M, 
     // Copy data to device
     CHECK_CUDA_ERROR(cudaMemcpy(d_flat_problems, flat_problems, total_elements * sizeof(word), cudaMemcpyHostToDevice));
     
-    // Launch kernel
+    // Launch kernel - adjust for multiple threads per problem
     int blockSize = 256;
-    int numBlocks = (M + blockSize - 1) / blockSize;
+    int totalThreads = M * THREADS_PER_PROBLEM;
+    int numBlocks = (totalThreads + blockSize - 1) / blockSize;
     
     solve_resub_problems_kernel<<<numBlocks, blockSize>>>(d_flat_problems, d_solutions, M, N, K, D);
     CHECK_CUDA_ERROR(cudaGetLastError());
